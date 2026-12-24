@@ -20,5 +20,4 @@ Custom Discord bot for server utilities, voice channel automation, and natural-l
 4. Run: `node index.js`
 
 ## Notes
-- Keep `.env` and runtime JSON state files out of public commits.
-- Replace guild, channel, and role IDs with placeholders before publishing publicly.
+- Built for personal server use; expect tweaks before running elsewhere.
