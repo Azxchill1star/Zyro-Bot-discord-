@@ -30,3 +30,4 @@ Custom Discord bot for server utilities, voice channel automation, and natural-l
 ## Notes
 - Built for a personal server; expect to audit and replace hardcoded IDs, channels, and permissions before running elsewhere.
 - Sorry if the file is bad, I just learned how to make a Discord bot.
+- Feel free to do whatever you like with this file if you want to change anything.
