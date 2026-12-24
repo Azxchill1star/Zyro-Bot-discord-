@@ -93,9 +93,9 @@ const PREFIX = "/";
 const DEFAULT_EMOJI = "🔊";
 
 // ==== Cooldown & Durasi Global ====
-const COOLDOWN_TIME = 10 * 60 * 1000; // 10 menit
+const COOLDOWN_TIME = 10 * 60 * 1000;
 const MINIMAL_DURASI_MS = 10000;
-const COOLDOWN_MS = 300000; // 5 menit
+const COOLDOWN_MS = 300000;
 const autoDeleteMs = 10000;
 
 // ==== AI System Config ====
@@ -106,8 +106,8 @@ const AMBIENT_BLOCKED_CHANNELS = new Set([
   TOGGLE_ROLE_CHANNEL_ID,
   LOG_ACTION,
   LOG_VC,
-  "1413141437931065375", // channel welcome
-  "1445771432398422128"  // custom role panel
+  "1413141437931065375",
+  "1445771432398422128"
 ].filter(Boolean));
 const AMBIENT_REPLY_CHANCE = 0.08;
 const AMBIENT_COOLDOWN_MS = 45000;
@@ -203,10 +203,10 @@ const chatHistories = new Map();
 const lastResolvedTarget = new Map();
 
 // VC Lock, FIFO Keyholder Queue & Voice Status State
-const vcJoinQueue = new Map();        // channelId -> string[] (userIds in join order, excl bot & exemptIds)
-const vcLockState = new Map();        // channelId -> { locked: boolean, lockedBy: string, lockedAt: number, grantedUsers: string[] }
-const vcStatusLastSent = new Map();     // channelId -> string
-const vcStatusDebounceTimers = new Map(); // channelId -> Timeout
+const vcJoinQueue = new Map();
+const vcLockState = new Map();
+const vcStatusLastSent = new Map();
+const vcStatusDebounceTimers = new Map();
 
 let playlistDB = new Map();
 let privateVcData = new Map();
