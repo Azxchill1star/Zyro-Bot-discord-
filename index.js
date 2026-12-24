@@ -202,12 +202,6 @@ const afkMentionCooldown = new Map();
 const chatHistories = new Map();
 const lastResolvedTarget = new Map();
 
-// VC Lock, FIFO Keyholder Queue & Voice Status State
-const vcJoinQueue = new Map();
-const vcLockState = new Map();
-const vcStatusLastSent = new Map();
-const vcStatusDebounceTimers = new Map();
-
 let playlistDB = new Map();
 let privateVcData = new Map();
 let extraPrompts = [];
@@ -491,108 +485,12 @@ async function setVoiceStatus(channelId, statusText) {
         body: JSON.stringify({ status: String(statusText).slice(0, 500) })
       }
     );
-    if (response.ok) {
-      vcStatusLastSent.set(channelId, String(statusText).slice(0, 500));
-      return { success: true };
-    }
+    if (response.ok) return { success: true };
     const errorText = await response.text().catch(() => "Tidak bisa membaca response");
     return { success: false, status: response.status, error: errorText };
   } catch (error) {
     return { success: false, status: 500, error: error.message };
   }
-}
-
-function getVcQueue(channelId) {
-  if (!vcJoinQueue.has(channelId)) vcJoinQueue.set(channelId, []);
-  return vcJoinQueue.get(channelId);
-}
-
-function syncVcJoinQueue(vc, { joinedUserId = null, leftUserId = null } = {}) {
-  if (!vc?.id) return [];
-  const presentIds = new Set(
-    [...vc.members.values()]
-      .filter(m => !m.user.bot && !exemptIds.has(m.id))
-      .map(m => m.id)
-  );
-  const queue = getVcQueue(vc.id).filter(id => presentIds.has(id) && id !== leftUserId);
-  if (joinedUserId && presentIds.has(joinedUserId)) {
-    const idx = queue.indexOf(joinedUserId);
-    if (idx !== -1) queue.splice(idx, 1);
-    queue.push(joinedUserId);
-  }
-  for (const id of presentIds) {
-    if (!queue.includes(id)) queue.push(id);
-  }
-  vcJoinQueue.set(vc.id, queue);
-  return queue;
-}
-
-function getActiveVcController(vc) {
-  if (!vc?.id) return null;
-  const queue = syncVcJoinQueue(vc);
-  return queue[0] || null;
-}
-
-function scheduleVcKeyholderStatus(vc, delayMs = 2200) {
-  if (!vc?.id) return;
-  const existing = vcStatusDebounceTimers.get(vc.id);
-  if (existing) clearTimeout(existing);
-
-  const timer = setTimeout(async () => {
-    vcStatusDebounceTimers.delete(vc.id);
-    const freshVc = client.channels.cache.get(vc.id) || (await client.channels.fetch(vc.id).catch(() => null));
-    if (!freshVc || !freshVc.isVoiceBased()) return;
-
-    const lockInfo = vcLockState.get(freshVc.id);
-    if (!lockInfo?.locked) return;
-
-    const controllerId = getActiveVcController(freshVc);
-    if (!controllerId) return;
-
-    const member = freshVc.members.get(controllerId) || (await freshVc.guild.members.fetch(controllerId).catch(() => null));
-    const holderName = cleanDisplayName(member?.displayName || member?.user?.globalName || member?.user?.username || "");
-    if (!holderName) return;
-
-    if (vcStatusLastSent.get(freshVc.id) === holderName) return;
-    await setVoiceStatus(freshVc.id, holderName).catch(() => {});
-  }, delayMs);
-
-  vcStatusDebounceTimers.set(vc.id, timer);
-}
-
-async function unlockVoiceChannel(vc, { clearStatus = true } = {}) {
-  if (!vc?.id || !vc.guild) return false;
-  const lockInfo = vcLockState.get(vc.id);
-  const guild = vc.guild;
-
-  const overwritesToRemove = [guild.roles.everyone.id];
-  if (DEFAULTROLEID) overwritesToRemove.push(DEFAULTROLEID);
-  if (CHILLROLEID) overwritesToRemove.push(CHILLROLEID);
-  if (Array.isArray(lockInfo?.grantedUsers)) {
-    for (const uid of lockInfo.grantedUsers) overwritesToRemove.push(uid);
-  }
-
-  for (const targetId of new Set(overwritesToRemove)) {
-    const existing = vc.permissionOverwrites.cache.get(targetId);
-    if (!existing) continue;
-    if (targetId === guild.roles.everyone.id || targetId === DEFAULTROLEID || targetId === CHILLROLEID) {
-      await vc.permissionOverwrites.edit(targetId, { Connect: null }).catch(() => {});
-    } else if (lockInfo?.grantedUsers?.includes(targetId)) {
-      await existing.delete("VC auto-unlocked").catch(() => {});
-    }
-  }
-
-  vcLockState.delete(vc.id);
-  if (clearStatus) {
-    const pendingTimer = vcStatusDebounceTimers.get(vc.id);
-    if (pendingTimer) {
-      clearTimeout(pendingTimer);
-      vcStatusDebounceTimers.delete(vc.id);
-    }
-    vcStatusLastSent.delete(vc.id);
-    await setVoiceStatus(vc.id, "").catch(() => {});
-  }
-  return true;
 }
 
 function getRandom503Reply() {
@@ -867,12 +765,8 @@ function buildVcSnapshot(guild, focusMember = null) {
       return flags.length ? `${name} (<@${m.id}>, ${flags.join(", ")})` : `${name} (<@${m.id}>)`;
     });
     const ownerId = privateVcData.get(vc.id)?.ownerId;
-    const controllerId = getActiveVcController(vc);
-    const lockInfo = vcLockState.get(vc.id);
     const notes = [];
     if (ownerId) notes.push(`private VC owner: <@${ownerId}>`);
-    if (controllerId) notes.push(`keyholder: <@${controllerId}>`);
-    if (lockInfo?.locked) notes.push("LOCKED");
     lines.push(`VC ${vc.name} (${members.length}): ${memberDetails.join(", ")}${notes.length ? ` [${notes.join(", ")}]` : ""}`);
   }
   if (focusMember?.voice?.channel) lines.unshift(`Fokus target: berada di VC ${focusMember.voice.channel.name}`);
@@ -943,7 +837,7 @@ async function fetchRecentChannelContext(message, limit = 8) {
 
 function shouldUseToolModel(prompt, replied, message) {
   const text = `${prompt || ""} ${replied?.content || ""} ${replied?.embed || ""}`.toLowerCase();
-  return /\b(role|roles|admin|mod|moderator|perm|permission|izin|join|joined|masuk server|member|siapa|vc|voice|online|offline|spotify|activity|avatar|foto profil|icon|logo server|chat terakhir|riwayat|tendang|kick|dc|disconnect|cabut|masuk vc|join vc|keluar vc|leave|mute|unmute|deafen|undeafen|kunci|lock|unlock|buka vc|akses)\b/i.test(text);
+  return /\b(role|roles|admin|mod|moderator|perm|permission|izin|join|joined|masuk server|member|siapa|vc|voice|online|offline|spotify|activity|avatar|foto profil|icon|logo server|chat terakhir|riwayat|tendang|kick|dc|disconnect|cabut|masuk vc|join vc|keluar vc|leave|mute|unmute|deafen|undeafen)\b/i.test(text);
 }
 
 const GEMINI_TOOLS = [
@@ -985,7 +879,7 @@ const GEMINI_TOOLS = [
       },
       {
         name: "get_vc_snapshot",
-        description: "Ambil kondisi terkini semua voice channel aktif, siapa yang ada di VC, mute/cam/stream, pemegang kunci, status lock, dan owner private VC.",
+        description: "Ambil kondisi terkini semua voice channel aktif, siapa yang ada di VC, mute/cam/stream, dan owner private VC.",
         parameters: {
           type: SchemaType.OBJECT,
           properties: {
@@ -1089,44 +983,8 @@ const GEMINI_TOOLS = [
           properties: {
             self_mute: { type: SchemaType.BOOLEAN, description: "Status self-mute Zyro." },
             self_deaf: { type: SchemaType.BOOLEAN, description: "Status self-deafen Zyro." }
-          }
         }
-      },
-      {
-        name: "set_vc_lock",
-        description: "Kunci atau buka voice channel. Hanya pemegang kunci aktif (antrean masuk FIFO) yang boleh.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            locked: { type: SchemaType.BOOLEAN, description: "true untuk mengunci, false untuk membuka." },
-            channel_id: { type: SchemaType.STRING, description: "ID voice channel target (opsional)." }
-          },
-          required: ["locked"]
-        }
-      },
-      {
-        name: "grant_vc_access",
-        description: "Berikan akses masuk ke voice channel yang terkunci untuk member tertentu. Hanya pemegang kunci aktif yang boleh.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            user_id: { type: SchemaType.STRING, description: "Discord ID member." },
-            query: { type: SchemaType.STRING, description: "Nama/username member." },
-            channel_id: { type: SchemaType.STRING, description: "ID voice channel target (opsional)." }
-          }
-        }
-      },
-      {
-        name: "revoke_vc_access",
-        description: "Cabut akses masuk khusus member di voice channel yang terkunci. Hanya pemegang kunci aktif yang boleh.",
-        parameters: {
-          type: SchemaType.OBJECT,
-          properties: {
-            user_id: { type: SchemaType.STRING, description: "Discord ID member." },
-            query: { type: SchemaType.STRING, description: "Nama/username member." },
-            channel_id: { type: SchemaType.STRING, description: "ID voice channel target (opsional)." }
-          }
-        }
+       }
       }
     ]
   }
@@ -1414,73 +1272,6 @@ async function executeGeminiTool(call, { message, memoryKey, queuedAvatarUrls })
         });
       }
       return { ok: true, channel_id: currentVcId, self_mute: selfMute, self_deaf: selfDeaf };
-    }
-
-    case "set_vc_lock": {
-      const vc = await resolveTargetVc(args.channel_id, null);
-      if (!vc) return { ok: false, reason: "vc_not_found_or_user_not_in_vc" };
-
-      const controllerId = getActiveVcController(vc);
-      if (!controllerId || controllerId !== message.author.id) {
-        return { allowed: false, reason: "not_vc_keyholder", keyholder_id: controllerId || null };
-      }
-
-      const wantLock = Boolean(args.locked);
-      if (!wantLock) {
-        await unlockVoiceChannel(vc, { clearStatus: true });
-        return { ok: true, locked: false, channel_id: vc.id, channel_name: vc.name };
-      }
-
-      const existingLock = vcLockState.get(vc.id) || { grantedUsers: [] };
-      await vc.permissionOverwrites.edit(guild.roles.everyone.id, { Connect: false }).catch(() => {});
-      if (DEFAULTROLEID) await vc.permissionOverwrites.edit(DEFAULTROLEID, { Connect: false }).catch(() => {});
-      if (CHILLROLEID) await vc.permissionOverwrites.edit(CHILLROLEID, { Connect: false }).catch(() => {});
-      await vc.permissionOverwrites.edit(client.user.id, { ViewChannel: true, Connect: true }).catch(() => {});
-
-      vcLockState.set(vc.id, {
-        locked: true,
-        lockedBy: message.author.id,
-        lockedAt: Date.now(),
-        grantedUsers: existingLock.grantedUsers || []
-      });
-
-      const holderName = cleanDisplayName(message.member?.displayName || message.author.globalName || message.author.username);
-      if (holderName) await setVoiceStatus(vc.id, holderName).catch(() => {});
-
-      return { ok: true, locked: true, channel_id: vc.id, channel_name: vc.name, keyholder_id: controllerId };
-    }
-
-    case "grant_vc_access":
-    case "revoke_vc_access": {
-      const vc = await resolveTargetVc(args.channel_id, null);
-      if (!vc) return { ok: false, reason: "vc_not_found_or_user_not_in_vc" };
-
-      const controllerId = getActiveVcController(vc);
-      if (!controllerId || controllerId !== message.author.id) {
-        return { allowed: false, reason: "not_vc_keyholder", keyholder_id: controllerId || null };
-      }
-
-      const target = await resolveMemberArg(args.user_id, args.query);
-      if (target && target.__lookupResult) {
-        return { ok: false, ambiguous: true, candidates: (target.__lookupResult.exact.length ? target.__lookupResult.exact : target.__lookupResult.fuzzy).slice(0, 6) };
-      }
-      if (!target) return { ok: false, reason: "target_not_found" };
-
-      const lockInfo = vcLockState.get(vc.id) || { locked: false, lockedBy: controllerId, lockedAt: Date.now(), grantedUsers: [] };
-      const grantedSet = new Set(lockInfo.grantedUsers || []);
-
-      if (call.name === "grant_vc_access") {
-        await vc.permissionOverwrites.edit(target.id, { ViewChannel: true, Connect: true }).catch(() => {});
-        grantedSet.add(target.id);
-        vcLockState.set(vc.id, { ...lockInfo, grantedUsers: [...grantedSet] });
-        return { ok: true, action: "granted", target_user_id: target.id, channel_id: vc.id };
-      } else {
-        const ow = vc.permissionOverwrites.cache.get(target.id);
-        if (ow) await ow.delete("Revoked VC access").catch(() => {});
-        grantedSet.delete(target.id);
-        vcLockState.set(vc.id, { ...lockInfo, grantedUsers: [...grantedSet] });
-        return { ok: true, action: "revoked", target_user_id: target.id, channel_id: vc.id };
-      }
     }
 
     default:
@@ -1832,14 +1623,6 @@ client.on(Events.MessageBulkDelete, ms => { if (ms) for (const id of ms.keys()) 
 client.on(Events.ChannelDelete, channel => {
   if (!channel?.id) return;
   cancelCountdownEmbed(channel);
-  vcJoinQueue.delete(channel.id);
-  vcLockState.delete(channel.id);
-  vcStatusLastSent.delete(channel.id);
-  const statusTimer = vcStatusDebounceTimers.get(channel.id);
-  if (statusTimer) {
-    clearTimeout(statusTimer);
-    vcStatusDebounceTimers.delete(channel.id);
-  }
   const delTimer = privateVcDeleteTimers.get(channel.id);
   if (delTimer) {
     clearTimeout(delTimer);
@@ -2523,18 +2306,20 @@ client.on("messageCreate", async message => {
             : null;
 
       if (isDirectTrigger && attachmentSource) {
-        const imageAtts = attachmentSource
-          .filter(a => a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(a.name || a.url || ""))
-          .first(4);
+        const imageAtts = typeof attachmentSource.filter === "function"
+          ? attachmentSource
+              .filter(a => a?.url && (a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(a.name || a.url)))
+              .first(4)
+          : [];
         for (const att of imageAtts) {
-          if (!att || (att.size && att.size > 8 * 1024 * 1024)) continue;
+          if (!att?.url || (att.size && att.size > 8 * 1024 * 1024)) continue;
           try {
             const res = await axios.get(att.url, { responseType: "arraybuffer", timeout: 8000 });
             const mimeType = att.contentType?.startsWith("image/")
               ? att.contentType
-              : /\.png$/i.test(att.name || att.url || "")
+              : /\.png$/i.test(att.name || att.url)
                 ? "image/png"
-                : /\.webp$/i.test(att.name || att.url || "")
+                : /\.webp$/i.test(att.name || att.url)
                   ? "image/webp"
                   : "image/jpeg";
             userParts.push({
@@ -2678,27 +2463,6 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
   const userID = member.id;
   const oldVcId = oldState.channelId;
   const newVcId = newState.channelId;
-
-  // 0. FIFO keyholder queue, handoff status & auto-unlock on last exit
-  if (oldVcId && oldVcId !== newVcId && oldState.channel) {
-    const oldVc = oldState.channel;
-    syncVcJoinQueue(oldVc, { leftUserId: userID });
-    if (oldVc.members.size === 0) {
-      vcJoinQueue.delete(oldVc.id);
-      if (vcLockState.has(oldVc.id)) {
-        await unlockVoiceChannel(oldVc, { clearStatus: true });
-      }
-    } else if (vcLockState.get(oldVc.id)?.locked) {
-      scheduleVcKeyholderStatus(oldVc);
-    }
-  }
-  if (newVcId && newVcId !== oldVcId && newState.channel) {
-    const newVc = newState.channel;
-    syncVcJoinQueue(newVc, { joinedUserId: userID });
-    if (vcLockState.get(newVc.id)?.locked) {
-      scheduleVcKeyholderStatus(newVc);
-    }
-  }
 
   // 1. Music VC auto-disconnect timer refresh
   if (oldVcId && musicVCs.has(oldVcId)) {
